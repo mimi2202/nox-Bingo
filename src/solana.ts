@@ -10,6 +10,18 @@ import bs58 from 'bs58';
 const OREN_MINT = new PublicKey('6EqY4SZKesXPzVJD3BhdFszYqnossy6t1gU43GSBqkQs');
 const DECIMALS = 8;
 
+// 20% of every OREN entry fee goes to this burn wallet; the treasury gets
+// the other 80%. Must match BURN_WALLET / BURN_PERCENT in the client
+// (src/hooks/useSolanaContract.ts).
+const BURN_WALLET = new PublicKey('FTNs3SYMQcriSvQh7xRyd2yoj4d4bhdrpsVMmREVYkQd');
+const BURN_PERCENT = 20n;
+
+/** Splits a raw OREN amount: burn share rounded down, treasury gets the rest. */
+export function splitEntryFee(rawAmount: bigint): { treasuryRaw: bigint; burnRaw: bigint } {
+  const burnRaw = (rawAmount * BURN_PERCENT) / 100n;
+  return { treasuryRaw: rawAmount - burnRaw, burnRaw };
+}
+
 // A payment can only be submitted as an entry fee within this long of
 // being confirmed on-chain. Combined with the one-time-use signature
 // check and the wallet-ownership proof, this stops old public
@@ -250,6 +262,7 @@ export async function verifyEntryFeePayment(
   if (staleReason) return { ok: false, reason: staleReason };
 
   const treasuryAta = (await getAssociatedTokenAddress(OREN_MINT, treasuryKeypair.publicKey)).toBase58();
+  const burnAta = (await getAssociatedTokenAddress(OREN_MINT, BURN_WALLET)).toBase58();
   const payerPubkey = new PublicKey(expectedPayerWallet);
   const payerAta = (await getAssociatedTokenAddress(OREN_MINT, payerPubkey)).toBase58();
 
@@ -262,23 +275,41 @@ export async function verifyEntryFeePayment(
   const pre = tx.meta?.preTokenBalances || [];
   const post = tx.meta?.postTokenBalances || [];
 
-  const treasuryPre = pre.find(b => accountAtIndex(b.accountIndex) === treasuryAta && b.mint === OREN_MINT.toBase58());
-  const treasuryPost = post.find(b => accountAtIndex(b.accountIndex) === treasuryAta && b.mint === OREN_MINT.toBase58());
-
-  if (!treasuryPost) {
-    return { ok: false, reason: 'Transaction did not touch the treasury OREN account.' };
+  /** Change in an OREN token account's raw balance across the transaction, or null if untouched. */
+  function orenDelta(ata: string): number | null {
+    const before = pre.find(b => accountAtIndex(b.accountIndex) === ata && b.mint === OREN_MINT.toBase58());
+    const after = post.find(b => accountAtIndex(b.accountIndex) === ata && b.mint === OREN_MINT.toBase58());
+    if (!after) return null;
+    return Number(after.uiTokenAmount.amount) - (before ? Number(before.uiTokenAmount.amount) : 0);
   }
 
-  const preAmount = treasuryPre ? Number(treasuryPre.uiTokenAmount.amount) : 0;
-  const postAmount = Number(treasuryPost.uiTokenAmount.amount);
-  const delta = postAmount - preAmount;
   const expectedRaw = Math.round(expectedAmountUiTokens * 10 ** DECIMALS);
+  const { treasuryRaw, burnRaw } = splitEntryFee(BigInt(expectedRaw));
 
-  if (delta < expectedRaw) {
+  const treasuryDelta = orenDelta(treasuryAta);
+  if (treasuryDelta === null) {
+    return { ok: false, reason: 'Transaction did not touch the treasury OREN account.' };
+  }
+  if (treasuryDelta < Number(treasuryRaw)) {
     return {
       ok: false,
-      reason: `Treasury received ${delta / 10 ** DECIMALS} OREN, expected at least ${expectedAmountUiTokens}.`,
+      reason: `Treasury received ${treasuryDelta / 10 ** DECIMALS} OREN, expected at least ${Number(treasuryRaw) / 10 ** DECIMALS}.`,
     };
+  }
+
+  // Older clients (cached pages, or the window before the site redeploys)
+  // still send the whole fee to the treasury. The player paid in full, so
+  // accept it; only the burn share is skipped.
+  const paidAllToTreasury = treasuryDelta >= expectedRaw;
+
+  if (burnRaw > 0n && !paidAllToTreasury) {
+    const burnDelta = orenDelta(burnAta) ?? 0;
+    if (burnDelta < Number(burnRaw)) {
+      return {
+        ok: false,
+        reason: `Burn wallet received ${burnDelta / 10 ** DECIMALS} OREN, expected at least ${Number(burnRaw) / 10 ** DECIMALS}.`,
+      };
+    }
   }
 
   const payerPre = pre.find(b => accountAtIndex(b.accountIndex) === payerAta && b.mint === OREN_MINT.toBase58());
