@@ -33,26 +33,50 @@ interface SoloCheckConfig {
   ballCap: number;
   bundles: CardBundle[];
   soloMultipliers: Record<string, number>;
+  // Optional so older callers still work; when the jackpot is on, its
+  // average cost per game is counted as part of what players get back.
+  orenToGbpRate?: number;
+  jackpotEnabled?: boolean;
+  jackpotAmountOren?: number;
+  jackpotOddsOneIn?: number;
+}
+
+/**
+ * Average share of a solo stake paid back per game for one bundle: the
+ * prize (win chance x multiplier) plus, when the jackpot is on, the
+ * jackpot's average cost (win chance x jackpot / odds), relative to the
+ * stake's OREN value.
+ */
+export function soloReturnRate(cfg: SoloCheckConfig, bundle: CardBundle): number | null {
+  const mult = cfg.soloMultipliers[bundle.id];
+  if (typeof mult !== 'number' || !Number.isFinite(mult)) return null;
+  const winChance = winProbability(bundle.cardCount, cfg.ballCap);
+  let rate = winChance * mult;
+  const stakeOren = cfg.orenToGbpRate && cfg.orenToGbpRate > 0 ? bundle.priceGBP / cfg.orenToGbpRate : 0;
+  if (cfg.jackpotEnabled && stakeOren > 0 && cfg.jackpotAmountOren && cfg.jackpotOddsOneIn) {
+    rate += (winChance * cfg.jackpotAmountOren) / cfg.jackpotOddsOneIn / stakeOren;
+  }
+  return rate;
 }
 
 /**
  * Returns a human-readable problem for every bundle whose solo payout
- * would, on average, return more than `maxReturn` (e.g. 0.95 = 95%) of
- * what the player staked. A return above 100% means the treasury loses
- * money on average every time someone plays solo.
+ * (plus the jackpot's average cost, when it is on) would, on average,
+ * return more than `maxReturn` (e.g. 0.8 = 80%) of what the player
+ * staked.
  */
 export function soloReturnProblems(cfg: SoloCheckConfig, maxReturn: number): string[] {
   const problems: string[] = [];
   for (const b of cfg.bundles) {
-    const mult = cfg.soloMultipliers[b.id];
-    if (typeof mult !== 'number' || !Number.isFinite(mult)) continue;
-    const winChance = winProbability(b.cardCount, cfg.ballCap);
-    const returnRate = winChance * mult;
+    const returnRate = soloReturnRate(cfg, b);
+    if (returnRate === null) continue;
     if (returnRate > maxReturn) {
+      const winChance = winProbability(b.cardCount, cfg.ballCap);
       problems.push(
-        `"${b.label || b.id}": ${(winChance * 100).toFixed(1)}% win chance x ${mult} payout = ` +
-          `${(returnRate * 100).toFixed(0)}% average return to the player (limit ${(maxReturn * 100).toFixed(0)}%). ` +
-          `Lower the multiplier or the ball cap.`
+        `"${b.label || b.id}": ${(winChance * 100).toFixed(1)}% win chance x ${cfg.soloMultipliers[b.id]} payout` +
+          (cfg.jackpotEnabled ? ' plus the jackpot' : '') +
+          ` = ${(returnRate * 100).toFixed(0)}% average return to the player (limit ${(maxReturn * 100).toFixed(0)}%). ` +
+          `Lower the multiplier, the ball cap or the jackpot.`
       );
     }
   }

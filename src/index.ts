@@ -6,6 +6,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { ClientMessage, Room } from './types';
 // (Room is also used by the reconnect snapshot below.)
 import { createRoom, joinRoom, leaveRoom, startGame, drawBall, getPlayerRoom, getRoom, setWallet, markEntryFeePaid, removePlayer, roomEvents, getPayoutAmount, orenEquivalent, usdtEquivalent, isPracticeRoom, markPracticeRoom, markDisconnected, resumePlayer, getResumeToken, singleCardSoloPrize, toPayableOren } from './RoomManager';
+import { recordSolQuote, minLamportsForPayment } from './solQuotes';
 import { TREASURY_PUBLIC_KEY, payWinner, payJackpot, verifyEntryFeePayment, verifySolEntryFeePayment } from './solana';
 import { getSolUsdPrice } from './pyth';
 import { getConfig, loadConfigFromDb } from './gameConfig';
@@ -60,6 +61,7 @@ app.get('/sol-price', async (_req, res) => {
   try {
     const price = await getSolUsdPrice();
     priceCache = { price, at: Date.now() };
+    recordSolQuote(price, priceCache.at);
     res.json({ price });
   } catch (err) {
     console.error('GET /sol-price failed:', err);
@@ -374,16 +376,19 @@ async function processEntryFee(
   if (currency === 'OREN') {
     result = await verifyEntryFeePayment(txSignature, walletAddress, orenEquivalent(room, bundle));
   } else {
-    // SOL: the amount owed depends on a live price that can move
-    // slightly between when the player was quoted a figure and now,
-    // so re-fetch the live price at verification time and allow a
-    // small tolerance rather than demanding an exact match.
+    // SOL: the amount owed depends on the live price, so the payment is
+    // checked against the price this server quoted shortly before the
+    // payment's block time (see solQuotes.ts).
     const expectedUsdt = usdtEquivalent(room, bundle);
-    const solUsdPrice = await getSolUsdPrice();
-    const expectedSol = expectedUsdt / solUsdPrice;
-    const TOLERANCE = 0.02; // allow the payment to be up to 2% short, covers brief price drift
-    const expectedLamports = Math.round(expectedSol * (1 - TOLERANCE) * 1e9);
-    result = await verifySolEntryFeePayment(txSignature, walletAddress, expectedLamports);
+    // The live price is only needed when no quote is on record for the
+    // moment the player paid.
+    const livePrice = await getSolUsdPrice().catch(err => {
+      console.warn('[sol-price] live price unavailable at verification:', err instanceof Error ? err.message : err);
+      return null;
+    });
+    result = await verifySolEntryFeePayment(txSignature, walletAddress, blockTime =>
+      minLamportsForPayment(expectedUsdt, blockTime, livePrice)
+    );
   }
 
   if (!result.ok) {

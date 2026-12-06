@@ -12,7 +12,8 @@ const DECIMALS = 8;
 
 // 20% of every OREN entry fee goes to this burn wallet; the treasury gets
 // the other 80%. Must match BURN_WALLET / BURN_PERCENT in the client
-// (src/hooks/useSolanaContract.ts).
+// (src/hooks/useSolanaContract.ts) and OREN_ENTRY_BURN_SHARE in
+// RoomManager.ts, which keeps the burned share out of multiplayer pots.
 const BURN_WALLET = new PublicKey('FTNs3SYMQcriSvQh7xRyd2yoj4d4bhdrpsVMmREVYkQd');
 const BURN_PERCENT = 20n;
 
@@ -333,15 +334,17 @@ export async function verifyEntryFeePayment(
  * not any optional metadata field, and confirm the treasury's SOL
  * balance genuinely increased by at least the expected amount.
  *
- * expectedLamports should already account for a small tolerance
- * (built in by the caller) since the SOL amount is computed from a
- * live price that can move slightly between the moment the player
- * was quoted a price and the moment this verification runs.
+ * The expected amount comes from the price the player was quoted when
+ * they paid (see expectedLamportsAt), not a flat tolerance below the
+ * price at verification time.
  */
 export async function verifySolEntryFeePayment(
   txSignature: string,
   expectedPayerWallet: string,
-  expectedLamports: number
+  // The minimum the payment must be, given the transaction's block time
+  // (seconds), so the caller can check it against the price quoted at
+  // the moment the player paid. Returns null if no price is available.
+  expectedLamportsAt: (blockTime: number) => number | null
 ): Promise<{ ok: boolean; reason?: string }> {
   const tx = await getParsedTransaction(txSignature);
 
@@ -350,6 +353,10 @@ export async function verifySolEntryFeePayment(
 
   const staleReason = checkFresh(tx.blockTime);
   if (staleReason) return { ok: false, reason: staleReason };
+  const expectedLamports = expectedLamportsAt(tx.blockTime!);
+  if (expectedLamports === null) {
+    throw new Error('No SOL price available to check this payment against.');
+  }
 
   const accountKeys = tx.transaction.message.accountKeys;
   const treasuryAddress = treasuryKeypair.publicKey.toBase58();

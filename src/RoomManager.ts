@@ -24,6 +24,24 @@ export function usdtEquivalent(room: Room, bundle: CardBundle): number {
   return bundle.priceGBP * room.gbpToUsdtRate;
 }
 
+// Share of every OREN entry the player's own payment sends to the burn
+// wallet, so the treasury never receives it. Must match BURN_PERCENT in
+// solana.ts (and in the website's useSolanaContract.ts).
+export const OREN_ENTRY_BURN_SHARE = 0.2;
+
+// What the treasury actually received for a player's entry, in OREN
+// value: an OREN entry minus the burn share, a SOL entry in full. The
+// multiplayer pot is built from these, so a prize can never be paid out
+// of money that went to the burn wallet.
+export function treasuryShareOren(player: Pick<Player, 'amountPaidOren' | 'paymentCurrency'>): number {
+  const share = player.paymentCurrency === 'OREN' ? 1 - OREN_ENTRY_BURN_SHARE : 1;
+  return player.amountPaidOren * share;
+}
+
+function potFor(room: Room): number {
+  return Array.from(room.players.values()).reduce((sum, p) => sum + treasuryShareOren(p), 0);
+}
+
 const DEFAULT_SOLO_MULTIPLIER = 3.5;
 
 function soloPayout(stakeOren: number, bundleId: string | null, multipliers: Record<string, number>): number {
@@ -560,7 +578,7 @@ export function startGame(roomCode: string, playerId: string): { room: Room; mes
   // guessable, which would make the draw order and every card
   // computable in advance by anyone who knew the algorithm.
   // Fix the pot now: players who drop out later must not shrink it.
-  room.potOren = Array.from(room.players.values()).reduce((sum, p) => sum + p.amountPaidOren, 0);
+  room.potOren = potFor(room);
   const seed = roomCode + '-' + randomBytes(16).toString('hex');
   room.drawSequence = generateDrawSequence(seed);
   room.currentDrawIndex = -1;
@@ -591,42 +609,14 @@ export function drawBall(roomCode: string): { room: Room; messages: ServerMessag
     { type: 'ball_drawn', ball, letter: getLetterForNumber(ball), index: nextIndex },
   ];
   let gameEnded = false;
+  // Mark this ball on every player's cards first, then decide the winner.
+  // Checking players one by one and stopping at the first bingo let
+  // whoever joined the room first win every tie.
+  const winners: { pid: string; player: Player; cardIndex: number }[] = [];
   for (const [pid, player] of room.players.entries()) {
-    if (gameEnded) break;
     player.cards = autoDaub(player.cards, ball);
-    const winner = checkForWin(player.cards);
-    if (winner !== null) {
-      room.winningPlayerId = pid;
-      room.phase = 'finished';
-      gameEnded = true;
-      messages.push({
-        type: 'bingo',
-        winnerId: pid,
-        winnerName: player.name,
-        cardIndex: winner,
-      });
-
-      // Jackpot is rolled exactly once per completed game, and only
-      // when that game actually produced a bingo winner — never on a
-      // game that times out with nobody winning. This message is just
-      // the announcement; index.ts is responsible for calling
-      // solana.payJackpot() and broadcasting 'jackpot_paid' once the
-      // on-chain transfer actually confirms, same as it already does
-      // for the normal payout via payWinner/payout_sent.
-      //
-      // randomInt(n) is a cryptographically secure draw in [0, n), so
-      // "=== 0" is exactly a 1-in-n chance.
-      const odds = Math.max(2, Math.floor(room.jackpotOddsOneIn));
-      if (room.jackpotEnabled && !practiceRooms.has(room.code) && randomInt(odds) === 0) {
-        messages.push({
-          type: 'jackpot_won',
-          winnerId: pid,
-          winnerName: player.name,
-          amount: room.jackpotAmountOren,
-        });
-      }
-      break;
-    }
+    const winningCard = checkForWin(player.cards);
+    if (winningCard !== null) winners.push({ pid, player, cardIndex: winningCard });
     for (let i = 0; i < player.cards.length; i++) {
       const card = player.cards[i];
       if (card.noxCell && !card.noxHit) {
@@ -642,6 +632,42 @@ export function drawBall(roomCode: string): { room: Room; messages: ServerMessag
           });
         }
       }
+    }
+  }
+
+  if (winners.length > 0) {
+    // Two or more players completing a line on the same ball: the winner
+    // is drawn at random (cryptographically secure), so join order and
+    // being the host give no advantage.
+    const win = winners.length === 1 ? winners[0] : winners[randomInt(winners.length)];
+    room.winningPlayerId = win.pid;
+    room.phase = 'finished';
+    gameEnded = true;
+    messages.push({
+      type: 'bingo',
+      winnerId: win.pid,
+      winnerName: win.player.name,
+      cardIndex: win.cardIndex,
+    });
+
+    // Jackpot is rolled exactly once per completed game, and only
+    // when that game actually produced a bingo winner — never on a
+    // game that times out with nobody winning. This message is just
+    // the announcement; index.ts is responsible for calling
+    // solana.payJackpot() and broadcasting 'jackpot_paid' once the
+    // on-chain transfer actually confirms, same as it already does
+    // for the normal payout via payWinner/payout_sent.
+    //
+    // randomInt(n) is a cryptographically secure draw in [0, n), so
+    // "=== 0" is exactly a 1-in-n chance.
+    const odds = Math.max(2, Math.floor(room.jackpotOddsOneIn));
+    if (room.jackpotEnabled && !practiceRooms.has(room.code) && randomInt(odds) === 0) {
+      messages.push({
+        type: 'jackpot_won',
+        winnerId: win.pid,
+        winnerName: win.player.name,
+        amount: room.jackpotAmountOren,
+      });
     }
   }
   if (nextIndex >= room.ballCap - 1 && !gameEnded) {
@@ -665,7 +691,7 @@ export function getPayoutAmount(room: Room, winnerId: string): number {
     if (!winner) return 0;
     return soloPayout(winner.amountPaidOren, winner.bundleId, room.soloMultipliers);
   }
-  const pot = room.potOren ?? Array.from(room.players.values()).reduce((sum, p) => sum + p.amountPaidOren, 0);
+  const pot = room.potOren ?? potFor(room);
   return pot * (1 - room.rakePercent);
 }
 

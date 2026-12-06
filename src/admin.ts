@@ -17,9 +17,11 @@ const LOCKOUT_WINDOW_MS = 15 * 60 * 1000;
 const MAX_FAILED_LOGINS = 10;
 const failedLogins: number[] = [];
 
-// Solo payouts must not, on average, hand back more than this share of
-// what players stake. Set MAX_SOLO_RETURN (e.g. 0.9) to change it.
-const MAX_SOLO_RETURN = Number(process.env.MAX_SOLO_RETURN) || 0.95;
+// Solo payouts (plus the jackpot's average cost) must not, on average,
+// hand back more than this share of what players stake. The treasury only
+// receives 80% of an OREN stake (the other 20% goes to the burn wallet),
+// so anything above 0.8 loses money. Set MAX_SOLO_RETURN to go lower.
+const MAX_SOLO_RETURN = Math.min(Number(process.env.MAX_SOLO_RETURN) || 0.8, 0.8);
 
 function getJwtSecret(): string {
   const secret = process.env.ADMIN_JWT_SECRET;
