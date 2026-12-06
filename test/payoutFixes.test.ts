@@ -13,6 +13,8 @@ import {
   orenEquivalent,
   treasuryShareOren,
   OREN_ENTRY_BURN_SHARE,
+  markPracticeRoom,
+  PRACTICE_BALL_CAP,
 } from '../src/RoomManager';
 import { soloReturnProblems, soloReturnRate } from '../src/winOdds';
 import { getConfig } from '../src/gameConfig';
@@ -69,29 +71,59 @@ describe('multiplayer pot', () => {
 });
 
 describe('ties', () => {
-  it('draws the winner at random when two players complete a line on the same ball', () => {
-    const wins = new Map<string, number>();
-    for (let i = 0; i < 200; i++) {
-      const { room, host, guest } = paidMultiplayerRoom();
-      startGame(room.code, host);
-      const r = room as Room;
-      // Both players' top rows are 1-5 (centre free), so ball 5 completes both.
-      r.players.get(host)!.cards = [cardWithTopRow([1, 2, 3, 4, 5])];
-      r.players.get(guest)!.cards = [cardWithTopRow([1, 2, 3, 4, 5])];
-      r.drawSequence = [1, 2, 3, 4, 5, ...Array.from({ length: 70 }, (_v, k) => k + 6)];
-      let winner: string | null = null;
-      for (let b = 0; b < 5 && !winner; b++) {
-        const { messages } = drawBall(room.code);
-        const bingo = messages.find(m => m.type === 'bingo') as { winnerId: string } | undefined;
-        if (bingo) winner = bingo.winnerId;
-      }
-      assert.ok(winner === host || winner === guest);
-      const who = winner === host ? 'host' : 'guest';
-      wins.set(who, (wins.get(who) ?? 0) + 1);
+  it('splits the prize equally between everyone who completes a line on the same ball', () => {
+    const { room, host, guest } = paidMultiplayerRoom();
+    startGame(room.code, host);
+    const r = room as Room;
+    // Both players' top rows are 1-5, so ball 5 completes both.
+    r.players.get(host)!.cards = [cardWithTopRow([1, 2, 3, 4, 5])];
+    r.players.get(guest)!.cards = [cardWithTopRow([1, 2, 3, 4, 5])];
+    r.drawSequence = [1, 2, 3, 4, 5, ...Array.from({ length: 70 }, (_v, k) => k + 6)];
+    let bingo: any = null;
+    let gameOver: any = null;
+    for (let b = 0; b < 5 && !bingo; b++) {
+      const { messages } = drawBall(room.code);
+      bingo = messages.find(m => m.type === 'bingo') ?? null;
+      gameOver = messages.find(m => m.type === 'game_over') ?? null;
     }
-    // With a fair coin, either side winning fewer than 60 of 200 is ~1 in 10^8.
-    assert.ok((wins.get('host') ?? 0) > 60, 'host won ' + wins.get('host'));
-    assert.ok((wins.get('guest') ?? 0) > 60, 'guest won ' + wins.get('guest'));
+    assert.ok(bingo, 'no bingo');
+    assert.deepEqual([...bingo.winnerIds].sort(), [host, guest].sort());
+    assert.deepEqual([...gameOver.winnerIds].sort(), [host, guest].sort());
+    assert.equal(bingo.winnerName, 'Host & Guest');
+    const full = (room.potOren ?? 0) * (1 - room.rakePercent);
+    assert.ok(Math.abs(getPayoutAmount(room, host) - full / 2) < 1e-9);
+    assert.ok(Math.abs(getPayoutAmount(room, guest) - full / 2) < 1e-9);
+  });
+
+  it('pays a single winner the whole prize and a non-winner nothing', () => {
+    const { room, host, guest } = paidMultiplayerRoom();
+    startGame(room.code, host);
+    const r = room as Room;
+    r.players.get(host)!.cards = [cardWithTopRow([1, 2, 3, 4, 5])];
+    r.players.get(guest)!.cards = [cardWithTopRow([70, 71, 72, 73, 74])];
+    r.drawSequence = [1, 2, 3, 4, 5, ...Array.from({ length: 70 }, (_v, k) => k + 6)];
+    for (let b = 0; b < 5; b++) drawBall(room.code);
+    const full = (room.potOren ?? 0) * (1 - room.rakePercent);
+    assert.ok(Math.abs(getPayoutAmount(room, host) - full) < 1e-9);
+    assert.equal(getPayoutAmount(room, guest), 0);
+  });
+});
+
+describe('free practice games', () => {
+  it('end after the practice ball cap, lower than a paid game', () => {
+    const pid = randomUUID();
+    const { room } = createRoom(pid, 'Guest', null, 1, true);
+    markPracticeRoom(room);
+    assert.equal(room.ballCap, PRACTICE_BALL_CAP);
+    assert.ok(PRACTICE_BALL_CAP < getConfig().ballCap);
+    startGame(room.code, pid);
+    (room as Room).players.get(pid)!.cards = [cardWithTopRow([70, 71, 72, 73, 74])];
+    let draws = 0;
+    while (room.phase === 'playing') {
+      drawBall(room.code);
+      draws++;
+    }
+    assert.equal(draws, PRACTICE_BALL_CAP);
   });
 });
 

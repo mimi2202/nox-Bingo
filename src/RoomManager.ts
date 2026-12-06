@@ -80,9 +80,15 @@ const practiceRooms = new Set<string>();
 export function isPracticeRoom(roomCode: string): boolean {
   return practiceRooms.has(roomCode);
 }
+// Free practice games end after this many balls instead of the paid ball
+// cap (25), so a guest's chance of winning is lower than a paid 1-card
+// game's: about 2.4% at 22 balls against 4.4% at 25.
+export const PRACTICE_BALL_CAP = 22;
+
 export function markPracticeRoom(room: Room): void {
   if (!room.isSolo) return;
   practiceRooms.add(room.code);
+  room.ballCap = Math.min(room.ballCap, PRACTICE_BALL_CAP);
   room.jackpotEnabled = false;
   room.jackpotAmountOren = 0;
   room.players.forEach((_p, pid) => clearReadyTimer(pid));
@@ -636,18 +642,20 @@ export function drawBall(roomCode: string): { room: Room; messages: ServerMessag
   }
 
   if (winners.length > 0) {
-    // Two or more players completing a line on the same ball: the winner
-    // is drawn at random (cryptographically secure), so join order and
-    // being the host give no advantage.
-    const win = winners.length === 1 ? winners[0] : winners[randomInt(winners.length)];
+    // Everyone who completes a line on the same ball wins, and they share
+    // the prize equally (see getPayoutAmount).
+    const win = winners[0];
     room.winningPlayerId = win.pid;
+    room.winnerIds = winners.map(w => w.pid);
     room.phase = 'finished';
     gameEnded = true;
     messages.push({
       type: 'bingo',
       winnerId: win.pid,
-      winnerName: win.player.name,
+      winnerName: winners.map(w => w.player.name).join(' & '),
       cardIndex: win.cardIndex,
+      winnerIds: winners.map(w => w.pid),
+      cardIndexes: Object.fromEntries(winners.map(w => [w.pid, w.cardIndex])),
     });
 
     // Jackpot is rolled exactly once per completed game, and only
@@ -661,23 +669,29 @@ export function drawBall(roomCode: string): { room: Room; messages: ServerMessag
     // randomInt(n) is a cryptographically secure draw in [0, n), so
     // "=== 0" is exactly a 1-in-n chance.
     const odds = Math.max(2, Math.floor(room.jackpotOddsOneIn));
+    // One roll per game; on a tie the jackpot is shared like the prize.
     if (room.jackpotEnabled && !practiceRooms.has(room.code) && randomInt(odds) === 0) {
-      messages.push({
-        type: 'jackpot_won',
-        winnerId: win.pid,
-        winnerName: win.player.name,
-        amount: room.jackpotAmountOren,
-      });
+      const share = toPayableOren(room.jackpotAmountOren / winners.length);
+      for (const w of winners) {
+        messages.push({
+          type: 'jackpot_won',
+          winnerId: w.pid,
+          winnerName: w.player.name,
+          amount: share,
+        });
+      }
     }
   }
   if (nextIndex >= room.ballCap - 1 && !gameEnded) {
     room.phase = 'finished';
     messages.push({ type: 'game_over', winnerId: null, winnerName: null });
   } else if (gameEnded) {
+    const ids = room.winnerIds ?? [room.winningPlayerId!];
     messages.push({
       type: 'game_over',
       winnerId: room.winningPlayerId,
-      winnerName: room.players.get(room.winningPlayerId!)?.name || null,
+      winnerName: ids.map(id => room.players.get(id)?.name).filter(Boolean).join(' & ') || null,
+      winnerIds: ids,
     });
   }
   if (room.phase === 'finished') scheduleFinishedRoomCleanup(room.code);
@@ -692,7 +706,10 @@ export function getPayoutAmount(room: Room, winnerId: string): number {
     return soloPayout(winner.amountPaidOren, winner.bundleId, room.soloMultipliers);
   }
   const pot = room.potOren ?? potFor(room);
-  return pot * (1 - room.rakePercent);
+  // A tie splits the prize equally between everyone who won.
+  const winners = room.winnerIds?.length ? room.winnerIds : [winnerId];
+  if (!winners.includes(winnerId)) return 0;
+  return (pot * (1 - room.rakePercent)) / winners.length;
 }
 
 export function getRoom(roomCode: string): Room | undefined {

@@ -128,6 +128,8 @@ export interface Room {
   currentDrawIndex: number;
   phase: 'waiting' | 'countdown' | 'playing' | 'finished';
   winningPlayerId: string | null;
+  // Everyone who completed a line on the winning ball; they share the prize.
+  winnerIds?: string[];
   bonusWinnerId: string | null;
   createdAt: number;
 }
@@ -153,9 +155,12 @@ export type ServerMessage =
   | { type: 'game_starting'; countdown: number }
   | { type: 'cards_dealt'; cards: BingoCard[] }
   | { type: 'ball_drawn'; ball: number; letter: string; index: number }
-  | { type: 'bingo'; winnerId: string; winnerName: string; cardIndex: number }
+  // winnerId/winnerName/cardIndex describe the first winner (winnerName
+  // joins every winner's name). winnerIds/cardIndexes list all winners of
+  // a tie, who share the prize equally.
+  | { type: 'bingo'; winnerId: string; winnerName: string; cardIndex: number; winnerIds: string[]; cardIndexes: Record<string, number> }
   | { type: 'nox_bonus'; winnerId: string; winnerName: string; cardIndex: number }
-  | { type: 'game_over'; winnerId: string | null; winnerName: string | null }
+  | { type: 'game_over'; winnerId: string | null; winnerName: string | null; winnerIds?: string[] }
   // Sent once the server has actually sent OREN to the winner's wallet.
   | { type: 'payout_sent'; winnerId: string; txSignature: string; amount: number }
   | { type: 'payout_error'; message: string }

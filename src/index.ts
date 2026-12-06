@@ -228,10 +228,10 @@ function cleanShareName(raw: unknown, source: 'farcaster' | 'typed'): string | n
 
 // Saves each player's result when a paid game ends and tells them its id,
 // so they can share it. Amounts come from the room, never from a client.
-function recordShareResults(room: Room, winnerId: string | null, noxBonusHits: Map<string, number>, jackpotOren: number) {
+function recordShareResults(room: Room, winnerIds: string[], noxBonusHits: Map<string, number>, jackpotOren: number) {
   if (isPracticeRoom(room.code)) return;
   room.players.forEach((player, pid) => {
-    const isWinner = pid === winnerId;
+    const isWinner = winnerIds.includes(pid);
     const amountOren = isWinner
       ? Math.floor(getPayoutAmount(room, pid) * 100) / 100
       : Math.round(player.amountPaidOren * 100) / 100;
@@ -831,7 +831,8 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
               result.messages.forEach(msg => {
                 broadcastToRoom(startedRoom.code, msg);
                 if (msg.type === 'bingo') {
-                  handleWinnerPayout(startedRoom, msg.winnerId);
+                  // Every winner of a tie is paid their equal share.
+                  for (const winnerId of msg.winnerIds) handleWinnerPayout(startedRoom, winnerId);
                   // A practice room holds one player, the guest who started
                   // it. They may have reconnected on a new socket or be away
                   // right now, so look up their connection when delivering.
@@ -869,11 +870,12 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
                 // (Winnings are added separately, once the prize
                 // transfer actually succeeds.)
                 if (msg.type === 'game_over') {
+                  const winnerIds = msg.winnerIds ?? (msg.winnerId ? [msg.winnerId] : []);
                   startedRoom.players.forEach((_p, pid) => {
                     const uid = userIds.get(pid);
-                    if (uid) void recordGameResult(uid, 1, pid === msg.winnerId ? 1 : 0, 0);
+                    if (uid) void recordGameResult(uid, 1, winnerIds.includes(pid) ? 1 : 0, 0);
                   });
-                  recordShareResults(startedRoom, msg.winnerId, noxBonusHits, jackpotOren);
+                  recordShareResults(startedRoom, winnerIds, noxBonusHits, jackpotOren);
                 }
               });
               if (result.room.phase === 'finished') {
