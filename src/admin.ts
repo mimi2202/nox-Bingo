@@ -4,6 +4,7 @@ import { createHash, timingSafeEqual } from 'crypto';
 import { createClient } from '@supabase/supabase-js';
 import { getConfig, buildNextConfig, saveConfig } from './gameConfig';
 import { getRoomStats } from './RoomManager';
+import { gameStats } from './gameLog';
 import { soloReturnProblems } from './winOdds';
 
 const ADMIN_TOKEN_TTL = '4h';
@@ -143,7 +144,7 @@ adminRouter.get('/stats', requireAdminAuth, async (_req: Request, res: Response)
       if (!error) totalUsers = count;
     }
 
-    res.json({ totalUsers, ...getRoomStats() });
+    res.json({ totalUsers, ...getRoomStats(), games: await gameStats() });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load stats' });
   }

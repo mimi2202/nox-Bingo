@@ -17,6 +17,7 @@ import { verifyFarcasterBase64Quirk } from './farcasterProof';
 import { claimSignature, startPayoutRecord, finishPayoutRecord } from './usedSignatures';
 import { userIdFromToken, recordGameResult } from './profileStats';
 import { createShareResult, setShareName } from './shareResults';
+import { gameLogRow, recordGame } from './gameLog';
 import { allowGuestGame, awardGuestPrize, createGuestPrizeAdminRouter, createGuestPrizeRouter, GuestPrizeDeps, HeldGuestPrizes, loadGuestPrizeSettings, PayoutResult, startGuestPrizeJobs } from './guestPrizes';
 import { createSupabaseGuestPrizeStore } from './guestPrizeStore';
 
@@ -876,6 +877,8 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
                     if (uid) void recordGameResult(uid, 1, winnerIds.includes(pid) ? 1 : 0, 0);
                   });
                   recordShareResults(startedRoom, winnerIds, noxBonusHits, jackpotOren);
+                  // Count every finished game, free guest games included.
+                  void recordGame(gameLogRow(startedRoom, isPracticeRoom(startedRoom.code), pid => userIds.has(pid), winnerIds));
                 }
               });
               if (result.room.phase === 'finished') {
