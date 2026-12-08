@@ -18,6 +18,7 @@ import { claimSignature, startPayoutRecord, finishPayoutRecord } from './usedSig
 import { userIdFromToken, recordGameResult } from './profileStats';
 import { createShareResult, setShareName } from './shareResults';
 import { gameLogRow, recordGame } from './gameLog';
+import { appKeyVerifierFromEnv, createNotificationAdminRouter, createSupabaseTokenStore, createWebhookRouter } from './miniappNotifications';
 import { allowGuestGame, awardGuestPrize, createGuestPrizeAdminRouter, createGuestPrizeRouter, GuestPrizeDeps, HeldGuestPrizes, loadGuestPrizeSettings, PayoutResult, startGuestPrizeJobs } from './guestPrizes';
 import { createSupabaseGuestPrizeStore } from './guestPrizeStore';
 
@@ -44,6 +45,14 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 app.use('/admin', adminRouter);
+
+// Farcaster Mini App notifications: the client's signed add/remove events,
+// and the admin's announcements to players who turned notifications on.
+const notificationTokens = createSupabaseTokenStore();
+const verifyAppKey = appKeyVerifierFromEnv();
+if (!verifyAppKey) console.warn('[notify] NEYNAR_API_KEY is not set: Farcaster notification sign-ups are refused until it is.');
+app.use('/farcaster/webhook', createWebhookRouter(notificationTokens, verifyAppKey));
+app.use('/admin/notifications', requireAdminAuth, createNotificationAdminRouter(notificationTokens, verifyAppKey));
 
 // Public, unauthenticated — just a live price quote for display. The
 // client hits this instead of calling Pyth's Hermes API directly,
