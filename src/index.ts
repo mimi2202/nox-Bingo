@@ -117,6 +117,17 @@ const alive = new WeakMap<WebSocket, boolean>();
 // Connection id -> id of that player's latest shareable result. Only the
 // player who owns a result may set the name shown on its share card.
 const shareResultIds = new Map<string, string>();
+// The share messages each player was sent at the end of a paid game, kept
+// so they can be sent again if the player's connection dropped (phones
+// switching apps) and they reconnect or ask for them.
+const shareResultMessages = new Map<string, { roomCode: string; messages: object[] }>();
+const MAX_KEPT_SHARE_RESULTS = 5000;
+
+function resendShareResult(ws: WebSocket, pid: string, roomCode?: string) {
+  const kept = shareResultMessages.get(pid);
+  if (!kept || (roomCode && kept.roomCode !== roomCode)) return;
+  kept.messages.forEach(msg => send(ws, msg));
+}
 
 function send(ws: WebSocket, message: object) {
   if (ws.readyState === WebSocket.OPEN) {
@@ -183,6 +194,7 @@ function sendResumeSnapshot(ws: WebSocket, room: Room, pid: string) {
   // Kept out of the room history because the claim token is a secret. Only
   // this seat's holder gets here, with the seat's own resume token.
   heldGuestPrizes?.resend(room.code, msg => send(ws, msg));
+  resendShareResult(ws, pid, room.code);
   send(ws, { type: 'resume_complete', roomCode: room.code });
 }
 
@@ -251,11 +263,17 @@ function recordShareResults(room: Room, winnerIds: string[], noxBonusHits: Map<s
     void createShareResult({ roomCode: room.code, outcome: isWinner ? 'win' : 'loss', amountOren, noxBonus, jackpotOren: jackpot })
       .then(resultId => {
         if (!resultId) return;
-        const ws = connections.get(pid);
-        if (!ws) return;
         shareResultIds.set(pid, resultId);
-        send(ws, { type: 'share_result', resultId, outcome: isWinner ? 'win' : 'loss', amountOren, noxBonus });
-        if (jackpot > 0) send(ws, { type: 'share_result_jackpot', resultId, jackpotOren: jackpot });
+        const messages: object[] = [{ type: 'share_result', resultId, outcome: isWinner ? 'win' : 'loss', amountOren, noxBonus }];
+        if (jackpot > 0) messages.push({ type: 'share_result_jackpot', resultId, jackpotOren: jackpot });
+        shareResultMessages.delete(pid);
+        shareResultMessages.set(pid, { roomCode: room.code, messages });
+        if (shareResultMessages.size > MAX_KEPT_SHARE_RESULTS) {
+          const oldest = shareResultMessages.keys().next().value;
+          if (oldest !== undefined) shareResultMessages.delete(oldest);
+        }
+        const ws = connections.get(pid);
+        if (ws) messages.forEach(msg => send(ws, msg));
       });
   });
 }
@@ -590,6 +608,12 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
           void pendingIdentify.then(() => ws.emit('message', data));
           return;
         }
+      }
+
+      // The game's end screen asks again if its share result never arrived.
+      if ((parsed as { type?: unknown }).type === 'get_share_result') {
+        resendShareResult(ws, playerId);
+        return;
       }
 
       // The player picks the name shown on their own share card, once.
