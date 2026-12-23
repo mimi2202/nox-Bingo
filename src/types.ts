@@ -115,10 +115,11 @@ export interface GameConfig {
   nigeriaVpnCheck: boolean;
   // Also require the device's time zone to be Nigeria's.
   nigeriaTimeZoneCheck: boolean;
-  // Referrals: every referralsPerReward friends who sign up through a
-  // player's link and play a paid game earn that player the rewards below.
+  // Referrals: each friend who signs up through a player's link and
+  // plays a paid game earns that player the rewards below, for their
+  // first referralMaxRewarded friends only.
   referralEnabled: boolean;
-  referralsPerReward: number;
+  referralMaxRewarded: number;
   referralRewardNox: number;
   // Free 1-card solo games with normal paid odds and real prizes.
   referralRewardFreeGames: number;

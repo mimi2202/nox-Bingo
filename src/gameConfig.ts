@@ -29,7 +29,7 @@ const DEFAULT_CONFIG: GameConfig = {
   nigeriaVpnCheck: true,
   nigeriaTimeZoneCheck: true,
   referralEnabled: true,
-  referralsPerReward: 5,
+  referralMaxRewarded: 5,
   referralRewardNox: 250,
   referralRewardFreeGames: 1,
 };
@@ -262,8 +262,8 @@ export function buildNextConfig(partial: Partial<GameConfig>): GameConfig {
   if (partial.nigeriaDiscountPercent !== undefined) {
     next.nigeriaDiscountPercent = numberInRange(partial.nigeriaDiscountPercent, 0, 90, 'nigeriaDiscountPercent');
   }
-  if (partial.referralsPerReward !== undefined) {
-    next.referralsPerReward = Math.round(numberInRange(partial.referralsPerReward, 1, 1000, 'referralsPerReward'));
+  if (partial.referralMaxRewarded !== undefined) {
+    next.referralMaxRewarded = Math.round(numberInRange(partial.referralMaxRewarded, 0, 1000, 'referralMaxRewarded'));
   }
   if (partial.referralRewardNox !== undefined) {
     next.referralRewardNox = Math.round(numberInRange(partial.referralRewardNox, 0, 1_000_000, 'referralRewardNox'));

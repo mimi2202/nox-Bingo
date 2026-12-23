@@ -1,11 +1,12 @@
 /**
  * Referral invites. Every signed-in player has an invite link
  * (https://www.noxbingo.io/?ref=CODE). A friend who opens it, signs up and
- * then pays for a game counts; every `referralsPerReward` such friends
- * earn the player `referralRewardNox` NOX points and
- * `referralRewardFreeGames` free 1-card games (normal paid odds, real
- * prizes). The atomic steps are Postgres functions, see
- * supabase/migrations/20261223000000_referrals.sql.
+ * then pays for a game counts; each such friend earns the player
+ * `referralRewardNox` NOX points and `referralRewardFreeGames` free 1-card
+ * games (normal paid odds, real prizes), for their first
+ * `referralMaxRewarded` friends. The atomic steps are Postgres functions,
+ * see supabase/migrations/20261223000000_referrals.sql and
+ * 20261224000000_referral_reward_each.sql.
  */
 import { randomInt } from 'crypto';
 import { Router, Request, Response } from 'express';
@@ -74,11 +75,11 @@ export function createReferrals(rpc: ReferralRpc, config: () => GameConfig): Ref
       const c = config();
       if (!c.referralEnabled) return;
       try {
-        const result = await rpc<{ referrer: string | null; rounds: number }>('qualify_referral', {
+        const result = await rpc<{ referrer: string | null; rounds: number }>('qualify_referral_each', {
           p_referred: userId,
-          p_per_reward: c.referralsPerReward,
           p_nox: c.referralRewardNox,
           p_free_games: c.referralRewardFreeGames,
+          p_max_rewarded: c.referralMaxRewarded,
         });
         if (result?.rounds > 0) console.log('[referral] reward granted to a referrer (' + result.rounds + ' round(s))');
       } catch (err) {
@@ -148,7 +149,7 @@ export function createReferralRouter(
       res.json({
         enabled: c.referralEnabled,
         code,
-        perReward: c.referralsPerReward,
+        maxRewarded: c.referralMaxRewarded,
         rewardNox: c.referralRewardNox,
         rewardFreeGames: c.referralRewardFreeGames,
         ...summary,

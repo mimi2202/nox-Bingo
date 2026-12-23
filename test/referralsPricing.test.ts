@@ -93,12 +93,12 @@ describe('Nigeria pricing', () => {
   });
 
   it('validates the admin settings', () => {
-    const next = buildNextConfig({ nigeriaDiscountPercent: 40, nigeriaVpnCheck: false, referralsPerReward: 3, referralRewardNox: 100 } as Partial<GameConfig>);
+    const next = buildNextConfig({ nigeriaDiscountPercent: 40, nigeriaVpnCheck: false, referralMaxRewarded: 3, referralRewardNox: 100 } as Partial<GameConfig>);
     assert.equal(next.nigeriaDiscountPercent, 40);
     assert.equal(next.nigeriaVpnCheck, false);
-    assert.equal(next.referralsPerReward, 3);
+    assert.equal(next.referralMaxRewarded, 3);
     assert.throws(() => buildNextConfig({ nigeriaDiscountPercent: 95 } as Partial<GameConfig>));
-    assert.throws(() => buildNextConfig({ referralsPerReward: 0 } as Partial<GameConfig>));
+    assert.throws(() => buildNextConfig({ referralMaxRewarded: -1 } as Partial<GameConfig>));
   });
 });
 
@@ -152,6 +152,7 @@ describe('referrals (database)', () => {
     db = await createTestDb();
     await db.exec(`alter table auth.users add column created_at timestamptz not null default now()`);
     await db.exec(readFileSync(join(__dirname, '..', 'supabase', 'migrations', '20261223000000_referrals.sql'), 'utf8'));
+    await db.exec(readFileSync(join(__dirname, '..', 'supabase', 'migrations', '20261224000000_referral_reward_each.sql'), 'utf8'));
     const rpc: ReferralRpc = async <T>(fn: string, params: Record<string, unknown>) => {
       const keys = Object.keys(params);
       const args = keys.map((k, i) => `${k} => $${i + 1}`).join(', ');
@@ -162,7 +163,7 @@ describe('referrals (database)', () => {
   });
 
   beforeEach(() => {
-    config = { ...getConfig(), referralEnabled: true, referralsPerReward: 5, referralRewardNox: 250, referralRewardFreeGames: 1 };
+    config = { ...getConfig(), referralEnabled: true, referralMaxRewarded: 5, referralRewardNox: 250, referralRewardFreeGames: 1 };
   });
 
   it('gives each player one stable invite code', async () => {
@@ -183,39 +184,36 @@ describe('referrals (database)', () => {
     assert.equal(await referrals.claim(friend, code), 'already_referred');
   });
 
-  it('every 5 friends who pay earn 250 NOX and a free game, counted once each', async () => {
+  it('each friend who pays earns 250 NOX and a free game, for the first 5 friends only', async () => {
     const referrer = await newUser(500);
     const code = await referrals.codeFor(referrer);
     const friends: string[] = [];
-    for (let i = 0; i < 11; i++) {
+    for (let i = 0; i < 7; i++) {
       const f = await newUser();
       await referrals.claim(f, code);
       friends.push(f);
     }
     // Signing up alone does not count.
     assert.equal((await referrals.summary(referrer)).qualified, 0);
-    for (const f of friends.slice(0, 4)) await referrals.qualify(f);
-    // Paying twice still counts once.
     await referrals.qualify(friends[0]);
     let s = await referrals.summary(referrer);
-    assert.equal(s.qualified, 4);
-    assert.equal(s.freeGames, 0);
-    await referrals.qualify(friends[4]);
-    s = await referrals.summary(referrer);
-    assert.deepEqual([s.invited, s.qualified, s.rewardsGranted, s.noxTotal, s.freeGames], [11, 5, 1, 250, 1]);
+    assert.deepEqual([s.qualified, s.rewardsGranted, s.noxTotal, s.freeGames], [1, 1, 250, 1]);
+    // Paying twice still counts once.
+    await referrals.qualify(friends[0]);
+    assert.equal((await referrals.summary(referrer)).rewardsGranted, 1);
     // NOX is handed over once.
     assert.equal(await referrals.takeNox(referrer), 250);
     assert.equal(await referrals.takeNox(referrer), 0);
-    for (const f of friends.slice(5, 10)) await referrals.qualify(f);
+    for (const f of friends.slice(1)) await referrals.qualify(f);
     s = await referrals.summary(referrer);
-    assert.deepEqual([s.qualified, s.rewardsGranted, s.noxTotal, s.freeGames], [10, 2, 500, 2]);
-    assert.equal(await referrals.takeNox(referrer), 250);
+    // 7 friends played, only 5 are rewarded.
+    assert.deepEqual([s.invited, s.qualified, s.rewardsGranted, s.noxTotal, s.freeGames], [7, 7, 5, 1250, 5]);
+    assert.equal(await referrals.takeNox(referrer), 1000);
   });
 
   it('a free game is used once and can be given back', async () => {
     const referrer = await newUser(500);
     const code = await referrals.codeFor(referrer);
-    config.referralsPerReward = 1;
     const f = await newUser();
     await referrals.claim(f, code);
     await referrals.qualify(f);
