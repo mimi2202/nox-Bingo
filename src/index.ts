@@ -5,7 +5,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { v4 as uuidv4 } from 'uuid';
 import { ClientMessage, Room } from './types';
 // (Room is also used by the reconnect snapshot below.)
-import { createRoom, joinRoom, leaveRoom, startGame, drawBall, getPlayerRoom, getRoom, setWallet, markEntryFeePaid, removePlayer, roomEvents, getPayoutAmount, orenEquivalent, usdtEquivalent, isPracticeRoom, markPracticeRoom, markDisconnected, resumePlayer, getResumeToken, singleCardSoloPrize, toPayableOren } from './RoomManager';
+import { createRoom, joinRoom, leaveRoom, startGame, drawBall, getPlayerRoom, getRoom, setWallet, markEntryFeePaid, markFreeEntry, playerBundle, bundlesForPlayer, removePlayer, roomEvents, getPayoutAmount, orenEquivalent, usdtEquivalent, isPracticeRoom, markPracticeRoom, markDisconnected, resumePlayer, getResumeToken, singleCardSoloPrize, toPayableOren } from './RoomManager';
 import { recordSolQuote, minLamportsForPayment } from './solQuotes';
 import { TREASURY_PUBLIC_KEY, payWinner, payJackpot, verifyEntryFeePayment, verifySolEntryFeePayment } from './solana';
 import { getSolUsdPrice } from './pyth';
@@ -21,6 +21,8 @@ import { gameLogRow, recordGame } from './gameLog';
 import { appKeyVerifierFromEnv, createNotificationAdminRouter, createSupabaseTokenStore, createWebhookRouter } from './miniappNotifications';
 import { allowGuestGame, awardGuestPrize, createGuestPrizeAdminRouter, createGuestPrizeRouter, GuestPrizeDeps, HeldGuestPrizes, loadGuestPrizeSettings, PayoutResult, startGuestPrizeJobs } from './guestPrizes';
 import { createSupabaseGuestPrizeStore } from './guestPrizeStore';
+import { geoForIp, GeoInfo, priceMultiplierFor } from './geo';
+import { createReferralRouter, createReferrals, Referrals, supabaseReferralRpc } from './referrals';
 
 const PORT = parseInt(process.env.PORT || '3001');
 
@@ -101,6 +103,34 @@ if (guestPrizes && heldGuestPrizes) {
   });
 }
 
+// Referral invites (see referrals.ts). Without database access they are off.
+const referralRpc = supabaseReferralRpc();
+const referrals: Referrals | null = referralRpc ? createReferrals(referralRpc, getConfig) : null;
+if (referrals) {
+  app.use('/referrals', createReferralRouter(referrals, getConfig, userIdFromToken));
+  app.get('/admin/referral-stats', requireAdminAuth, async (_req, res) => {
+    try {
+      res.json(await referrals.stats());
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load referral stats' });
+    }
+  });
+  // A free game whose game never started goes back to the player.
+  roomEvents.on('free_game_unused', ({ userId }: { userId: string }) => {
+    referrals.refundFreeGame(userId).catch(err => console.error('[referral] refund of a free game failed:', err));
+  });
+}
+
+// What the server sees for the admin's own connection, to check the
+// Nigeria price detection (and TRUST_PROXY_HOPS) from the dashboard.
+app.get('/admin/geo-check', requireAdminAuth, async (req, res) => {
+  const ip = clientIp(req);
+  const geo = await geoForIp(ip);
+  const timeZone = typeof req.query.tz === 'string' ? req.query.tz : null;
+  const { region } = priceMultiplierFor(getConfig(), geo, timeZone);
+  res.json({ ip, country: geo.country, vpnOrProxy: geo.proxy, timeZone, nigeriaPrice: region === 'NG' });
+});
+
 const server = http.createServer(app);
 const wss =new WebSocketServer({ server, maxPayload: MAX_PAYLOAD_BYTES });
 
@@ -179,9 +209,10 @@ function sendResumeSnapshot(ws: WebSocket, room: Room, pid: string) {
     noxBonusDisplay: room.noxBonusDisplay,
     orenToGbpRate: room.orenToGbpRate,
     gbpToUsdtRate: room.gbpToUsdtRate,
-    bundles: room.bundles,
+    bundles: bundlesForPlayer(room, player),
     jackpotEnabled: room.jackpotEnabled,
     jackpotAmountOren: room.jackpotAmountOren,
+    regionalPricing: player?.priceMultiplier !== undefined && player.priceMultiplier < 1 ? 'NG' : null,
     practice: isPracticeRoom(room.code),
     isSolo: room.isSolo,
     soloMultipliers: room.soloMultipliers,
@@ -256,7 +287,9 @@ function recordShareResults(room: Room, winnerIds: string[], noxBonusHits: Map<s
     const isWinner = winnerIds.includes(pid);
     const amountOren = isWinner
       ? Math.floor(getPayoutAmount(room, pid) * 100) / 100
-      : Math.round(player.amountPaidOren * 100) / 100;
+      : player.paymentCurrency === 'FREE'
+        ? 0 // a free game lost nothing: no "lost X OREN" card
+        : Math.round(player.amountPaidOren * 100) / 100;
     if (!(amountOren > 0)) return;
     const noxBonus = (noxBonusHits.get(pid) ?? 0) * room.noxBonusDisplay;
     const jackpot = isWinner ? jackpotOren : 0;
@@ -394,7 +427,8 @@ async function processEntryFee(
   bundleId: string,
   currency: 'OREN' | 'SOL'
 ) {
-  const bundle = room.bundles.find(b => b.id === bundleId);
+  // At this player's own price (regional discount, if any).
+  const bundle = playerBundle(room, room.players.get(playerId), bundleId);
   if (!bundle) {
     send(ws, { type: 'entry_fee_rejected', message: 'Unknown bundle selected.' });
     return;
@@ -437,6 +471,9 @@ async function processEntryFee(
   const { room: updatedRoom, messages } = markEntryFeePaid(playerId, bundle.id, currency, room.code, walletAddress);
   if (updatedRoom) {
     messages.forEach(msg => broadcastToRoom(updatedRoom.code, msg));
+    // A friend who joined through an invite link counts once they pay.
+    const payerUserId = userIds.get(playerId);
+    if (referrals && payerUserId) void referrals.qualify(payerUserId);
   } else {
     // Verified and recorded, but the player can no longer be credited
     // (left the room, or the game started meanwhile). Log it so it can
@@ -492,6 +529,15 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
     return;
   }
   connectionsPerIp.set(ip, open + 1);
+  // Where this connection is from, for regional prices. Rooms are only
+  // created or joined once this is known (or has failed: normal price).
+  let geo: GeoInfo | null = null;
+  const geoReady = geoForIp(ip).then(info => {
+    geo = info;
+  });
+  function priceMultiplier(timeZone: unknown): number {
+    return geo ? priceMultiplierFor(getConfig(), geo, timeZone).multiplier : 1;
+  }
 
   // `let`, not `const`: when this connection resumes a held seat, it takes
   // over that seat's original player id, and every handler below then
@@ -608,6 +654,10 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
           void pendingIdentify.then(() => ws.emit('message', data));
           return;
         }
+        if (!geo && (t === 'create_room' || t === 'join_room')) {
+          void geoReady.then(() => ws.emit('message', data));
+          return;
+        }
       }
 
       // The game's end screen asks again if its share result never arrived.
@@ -664,7 +714,9 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
             // Wallets are attached later through set_wallet, with proof.
             null,
             typeof message.maxPlayers === 'number' ? message.maxPlayers : undefined,
-            message.isSolo === true
+            message.isSolo === true,
+            // Free practice games have no price.
+            message.isSolo === true && !userIds.has(playerId) ? 1 : priceMultiplier(message.timeZone)
           );
           // A solo game started by someone who is not signed in is a free
           // practice game: nothing is paid in and nothing can be won.
@@ -710,7 +762,8 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
             message.roomCode.toUpperCase(),
             playerId,
             name,
-            null
+            null,
+            priceMultiplier(message.timeZone)
           );
           if (room) {
             messages.forEach(msg => {
@@ -760,6 +813,56 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
           if (room) {
             messages.forEach(msg => broadcastToRoom(room.code, msg));
           }
+          break;
+        }
+        case 'use_free_game': {
+          const room = getPlayerRoom(playerId);
+          const player = room?.players.get(playerId);
+          const userId = userIds.get(playerId);
+          if (!referrals || !getConfig().referralEnabled) {
+            send(ws, { type: 'entry_fee_rejected', message: 'Free games are not available right now.' });
+            return;
+          }
+          if (!room || !player || !userId || !room.isSolo || isPracticeRoom(room.code)) {
+            send(ws, { type: 'entry_fee_rejected', message: 'Sign in and start a solo game to use a free game.' });
+            return;
+          }
+          if (!player.walletAddress) {
+            send(ws, { type: 'entry_fee_rejected', message: 'Connect a wallet first: a win is paid to it.' });
+            return;
+          }
+          if (room.phase !== 'waiting' || player.paidEntryFee) {
+            send(ws, { type: 'entry_fee_rejected', message: 'You have already entered this game.' });
+            return;
+          }
+          if (verifying.has(playerId)) {
+            send(ws, { type: 'entry_fee_rejected', message: 'One moment, still checking.' });
+            return;
+          }
+          verifying.add(playerId);
+          const roomCode = room.code;
+          referrals
+            .useFreeGame(userId)
+            .then(ok => {
+              if (!ok) {
+                send(ws, { type: 'entry_fee_rejected', message: 'You have no free games left.' });
+                return;
+              }
+              const { room: updated, messages } = markFreeEntry(playerId, roomCode, userId);
+              if (!updated) {
+                // The seat changed meanwhile: give the free game back.
+                void referrals.refundFreeGame(userId).catch(err => console.error('[referral] refund failed:', err));
+                send(ws, { type: 'entry_fee_rejected', message: 'Could not start the free game. It is still yours.' });
+                return;
+              }
+              console.log('[referral] free game used in ' + roomCode);
+              messages.forEach(msg => broadcastToRoom(updated.code, msg));
+            })
+            .catch(err => {
+              console.error('[referral] free game failed:', err instanceof Error ? err.message : err);
+              send(ws, { type: 'entry_fee_rejected', message: 'Could not use a free game right now. Try again in a moment.' });
+            })
+            .finally(() => verifying.delete(playerId));
           break;
         }
         case 'submit_entry_fee': {

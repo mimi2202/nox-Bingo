@@ -23,6 +23,15 @@ const DEFAULT_CONFIG: GameConfig = {
   jackpotEnabled: false,
   jackpotAmountOren: 5000,
   jackpotOddsOneIn: 500,
+  // Nigeria: 1.90 EUR instead of 3 EUR for one card, same cut on every bundle.
+  nigeriaPricingEnabled: true,
+  nigeriaDiscountPercent: 36.67,
+  nigeriaVpnCheck: true,
+  nigeriaTimeZoneCheck: true,
+  referralEnabled: true,
+  referralsPerReward: 5,
+  referralRewardNox: 250,
+  referralRewardFreeGames: 1,
 };
 
 function loadSupabase() {
@@ -145,6 +154,14 @@ function validateSoloMultipliers(multipliers: unknown, bundles: CardBundle[]): R
   return result;
 }
 
+function numberInRange(raw: unknown, min: number, max: number, name: string): number {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`${name} must be between ${min} and ${max}`);
+  }
+  return value;
+}
+
 function validateJackpotAmount(amount: unknown): number {
   const value = Number(amount);
   if (!Number.isFinite(value) || value < 0 || value > 10_000_000) {
@@ -236,6 +253,23 @@ export function buildNextConfig(partial: Partial<GameConfig>): GameConfig {
 
   if (partial.jackpotOddsOneIn !== undefined) {
     next.jackpotOddsOneIn = validateJackpotOdds(partial.jackpotOddsOneIn);
+  }
+
+  for (const key of ['nigeriaPricingEnabled', 'nigeriaVpnCheck', 'nigeriaTimeZoneCheck', 'referralEnabled'] as const) {
+    if (partial[key] !== undefined) next[key] = Boolean(partial[key]);
+  }
+
+  if (partial.nigeriaDiscountPercent !== undefined) {
+    next.nigeriaDiscountPercent = numberInRange(partial.nigeriaDiscountPercent, 0, 90, 'nigeriaDiscountPercent');
+  }
+  if (partial.referralsPerReward !== undefined) {
+    next.referralsPerReward = Math.round(numberInRange(partial.referralsPerReward, 1, 1000, 'referralsPerReward'));
+  }
+  if (partial.referralRewardNox !== undefined) {
+    next.referralRewardNox = Math.round(numberInRange(partial.referralRewardNox, 0, 1_000_000, 'referralRewardNox'));
+  }
+  if (partial.referralRewardFreeGames !== undefined) {
+    next.referralRewardFreeGames = Math.round(numberInRange(partial.referralRewardFreeGames, 0, 100, 'referralRewardFreeGames'));
   }
 
   return next;

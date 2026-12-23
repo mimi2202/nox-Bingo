@@ -8,6 +8,25 @@ function getBundle(room: Room, bundleId: string): CardBundle | undefined {
   return room.bundles.find(b => b.id === bundleId);
 }
 
+// A bundle at a player's regional price (see geo.ts). Rounded to whole
+// pennies so the price the player is shown and the price their payment
+// is checked against are the same number.
+export function regionalBundle(bundle: CardBundle, multiplier: number | undefined): CardBundle {
+  if (!multiplier || multiplier === 1) return bundle;
+  return { ...bundle, priceGBP: Math.round(bundle.priceGBP * multiplier * 100) / 100 };
+}
+
+/** The room's bundles at this player's price. */
+export function bundlesForPlayer(room: Room, player: Pick<Player, 'priceMultiplier'> | undefined): CardBundle[] {
+  return room.bundles.map(b => regionalBundle(b, player?.priceMultiplier));
+}
+
+/** One bundle at this player's price. */
+export function playerBundle(room: Room, player: Pick<Player, 'priceMultiplier'> | undefined, bundleId: string): CardBundle | undefined {
+  const bundle = getBundle(room, bundleId);
+  return bundle ? regionalBundle(bundle, player?.priceMultiplier) : undefined;
+}
+
 // The OREN-equivalent value of a bundle's stake, given this room's
 // snapshot rate. Used for BOTH currencies — an OREN payer's actual
 // OREN amount owed, and the figure recorded as "stake value" for a
@@ -34,6 +53,7 @@ export const OREN_ENTRY_BURN_SHARE = 0.2;
 // multiplayer pot is built from these, so a prize can never be paid out
 // of money that went to the burn wallet.
 export function treasuryShareOren(player: Pick<Player, 'amountPaidOren' | 'paymentCurrency'>): number {
+  if (player.paymentCurrency === 'FREE') return 0;
   const share = player.paymentCurrency === 'OREN' ? 1 - OREN_ENTRY_BURN_SHARE : 1;
   return player.amountPaidOren * share;
 }
@@ -299,7 +319,12 @@ function removePlayerFromRoom(room: Room, playerId: string): ServerMessage[] | n
   // already on-chain and the entry signature is burned, so leave a record
   // that a refund may be due.
   if (player.paidEntryFee && room.phase === 'waiting' && !practiceRooms.has(room.code)) {
-    console.warn('[refund] paid seat removed before start. room=' + room.code + ' wallet=' + player.walletAddress + ' amountOren=' + player.amountPaidOren);
+    if (player.paymentCurrency === 'FREE') {
+      // Nothing was paid: the free game goes back to the player.
+      if (player.freeGameUserId) roomEvents.emit('free_game_unused', { userId: player.freeGameUserId, roomCode: room.code });
+    } else {
+      console.warn('[refund] paid seat removed before start. room=' + room.code + ' wallet=' + player.walletAddress + ' amountOren=' + player.amountPaidOren);
+    }
   }
 
   const messages: ServerMessage[] = [
@@ -321,7 +346,8 @@ export function createRoom(
   playerName: string,
   walletAddress: string | null = null,
   maxPlayers: number = 6,
-  isSolo: boolean = false
+  isSolo: boolean = false,
+  priceMultiplier: number = 1
 ): { room: Room; messages: ServerMessage[] } {
   const code = generateRoomCode();
   // Clamp to a sane range server-side — never trust a client-supplied
@@ -339,6 +365,7 @@ export function createRoom(
     cardCount: 0,
     amountPaidOren: 0,
     paymentCurrency: null,
+    priceMultiplier,
   };
   const players = new Map<string, Player>();
   players.set(playerId, player);
@@ -391,9 +418,10 @@ export function createRoom(
         noxBonusDisplay: room.noxBonusDisplay,
         orenToGbpRate: room.orenToGbpRate,
         gbpToUsdtRate: room.gbpToUsdtRate,
-        bundles: room.bundles,
+        bundles: bundlesForPlayer(room, player),
         jackpotEnabled: room.jackpotEnabled,
         jackpotAmountOren: room.jackpotAmountOren,
+        regionalPricing: priceMultiplier < 1 ? 'NG' : null,
       },
       { type: 'players_update', players: getPlayerList(room), hostId: playerId, maxPlayers: clampedMax },
     ],
@@ -403,7 +431,8 @@ export function joinRoom(
   roomCode: string,
   playerId: string,
   playerName: string,
-  walletAddress: string | null = null
+  walletAddress: string | null = null,
+  priceMultiplier: number = 1
 ): { room: Room; messages: ServerMessage[] } {
   const room = rooms.get(roomCode);
   if (!room) {
@@ -426,6 +455,7 @@ export function joinRoom(
     cardCount: 0,
     amountPaidOren: 0,
     paymentCurrency: null,
+    priceMultiplier,
   };
   room.players.set(playerId, player);
   playerRooms.set(playerId, roomCode);
@@ -444,9 +474,10 @@ export function joinRoom(
       noxBonusDisplay: room.noxBonusDisplay,
       orenToGbpRate: room.orenToGbpRate,
       gbpToUsdtRate: room.gbpToUsdtRate,
-      bundles: room.bundles,
+      bundles: bundlesForPlayer(room, player),
       jackpotEnabled: room.jackpotEnabled,
       jackpotAmountOren: room.jackpotAmountOren,
+      regionalPricing: priceMultiplier < 1 ? 'NG' : null,
     },
   ];
   return { room, messages };
@@ -506,7 +537,7 @@ export function markEntryFeePaid(
   if (player.paidEntryFee) {
     return { room: null, messages: [{ type: 'entry_fee_rejected', message: 'You have already paid for this game.' }] };
   }
-  const bundle = getBundle(room, bundleId);
+  const bundle = playerBundle(room, player, bundleId);
   if (!bundle) return { room: null, messages: [{ type: 'entry_fee_rejected', message: 'Unknown bundle.' }] };
 
   player.paidEntryFee = true;
@@ -514,6 +545,36 @@ export function markEntryFeePaid(
   player.cardCount = bundle.cardCount;
   player.amountPaidOren = orenEquivalent(room, bundle);
   player.paymentCurrency = currency;
+  if (isReady(player)) clearReadyTimer(playerId);
+  return {
+    room,
+    messages: [
+      { type: 'entry_fee_confirmed', playerId, cardCount: bundle.cardCount },
+      playersUpdateMessage(room, room.hostId),
+    ],
+  };
+}
+
+/**
+ * Starts a solo seat with a referral free game: the 1-card bundle at the
+ * player's own price, with the normal paid odds and a real prize. The
+ * caller has already taken one free game from the player's balance.
+ */
+export function markFreeEntry(playerId: string, verifiedRoomCode: string, userId: string): { room: Room | null; messages: ServerMessage[] } {
+  const room = getPlayerRoom(playerId);
+  const player = room?.players.get(playerId);
+  if (!room || !player || room.code !== verifiedRoomCode) return { room: null, messages: [] };
+  if (!room.isSolo || practiceRooms.has(room.code) || room.phase !== 'waiting' || player.paidEntryFee || !player.walletAddress) {
+    return { room: null, messages: [] };
+  }
+  const bundle = playerBundle(room, player, 'single') ?? (room.bundles[0] && regionalBundle(room.bundles[0], player.priceMultiplier));
+  if (!bundle) return { room: null, messages: [] };
+  player.paidEntryFee = true;
+  player.bundleId = bundle.id;
+  player.cardCount = bundle.cardCount;
+  player.amountPaidOren = orenEquivalent(room, bundle);
+  player.paymentCurrency = 'FREE';
+  player.freeGameUserId = userId;
   if (isReady(player)) clearReadyTimer(playerId);
   return {
     room,

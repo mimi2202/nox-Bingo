@@ -50,8 +50,16 @@ export interface Player {
   // identically whether someone paid in OREN or in SOL.
   amountPaidOren: number;
   // Which currency they actually signed a transaction in — for
-  // record-keeping only, doesn't affect payout math.
-  paymentCurrency: 'OREN' | 'SOL' | null;
+  // record-keeping only, doesn't affect payout math. 'FREE' is a free
+  // game earned through referrals (nothing paid in).
+  paymentCurrency: 'OREN' | 'SOL' | 'FREE' | null;
+  // Regional price for this player, decided by the server when they
+  // joined: 1 = normal price, below 1 = discount (e.g. Nigeria). Their
+  // bundle prices, payment check and stake all use it.
+  priceMultiplier?: number;
+  // The account a referral free game was taken from (given back if the
+  // player leaves before the game starts).
+  freeGameUserId?: string;
 }
 
 export interface CardBundle {
@@ -99,6 +107,21 @@ export interface GameConfig {
   // the client — only the jackpot amount is shown to players, never
   // the odds, so the number stays a hook rather than a known-bad bet.
   jackpotOddsOneIn: number;
+  // Regional pricing for players confirmed to be in Nigeria (see geo.ts).
+  nigeriaPricingEnabled: boolean;
+  // Percent off every bundle, e.g. 36.67 turns a 3 EUR card into 1.90 EUR.
+  nigeriaDiscountPercent: number;
+  // Refuse the discount to VPN / proxy / data-centre connections.
+  nigeriaVpnCheck: boolean;
+  // Also require the device's time zone to be Nigeria's.
+  nigeriaTimeZoneCheck: boolean;
+  // Referrals: every referralsPerReward friends who sign up through a
+  // player's link and play a paid game earn that player the rewards below.
+  referralEnabled: boolean;
+  referralsPerReward: number;
+  referralRewardNox: number;
+  // Free 1-card solo games with normal paid odds and real prizes.
+  referralRewardFreeGames: number;
 }
 
 export interface Room {
@@ -149,6 +172,9 @@ export type ServerMessage =
       // deliberately never sent to the client.
       jackpotEnabled?: boolean;
       jackpotAmountOren?: number;
+      // Set when this player gets a regional price (bundles are already
+      // discounted for them).
+      regionalPricing?: 'NG' | null;
     }
   | { type: 'player_joined'; playerId: string; playerName: string; playerCount: number }
   | { type: 'player_left'; playerId: string; playerName: string; playerCount: number }
@@ -196,8 +222,10 @@ export type ServerMessage =
     };
 
 export type ClientMessage =
-  | { type: 'create_room'; playerName: string; walletAddress?: string; maxPlayers?: number; isSolo?: boolean }
-  | { type: 'join_room'; roomCode: string; playerName: string; walletAddress?: string }
+  | { type: 'create_room'; playerName: string; walletAddress?: string; maxPlayers?: number; isSolo?: boolean; timeZone?: string }
+  | { type: 'join_room'; roomCode: string; playerName: string; walletAddress?: string; timeZone?: string }
+  // Starts a solo game with a referral free game instead of a payment.
+  | { type: 'use_free_game' }
   | { type: 'set_wallet'; walletAddress: string; walletSignature?: string }
   // currency tells the server which verification path to use — OREN
   // (SPL token transfer) or SOL (native transfer, converted through
