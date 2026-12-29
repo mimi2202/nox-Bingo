@@ -39,3 +39,21 @@ describe('game log', () => {
     assert.equal(row.winners, 1);
   });
 });
+
+describe('free multiplayer room', () => {
+  it('starts with guests and no wallets, deals one card each and pays nothing', async () => {
+    const { startGame, getPayoutAmount, isPracticeRoom, markFreeMultiplayerRoom } = await import('../src/RoomManager');
+    const host = randomUUID();
+    const a = randomUUID();
+    const b = randomUUID();
+    const { room } = createRoom(host, 'Host', null, 6, false);
+    markFreeMultiplayerRoom(room);
+    assert.equal(isPracticeRoom(room.code), true);
+    assert.equal(joinRoom(room.code, a, 'A').room?.code, room.code);
+    assert.equal(joinRoom(room.code, b, 'B').room?.code, room.code);
+    const started = startGame(room.code, host);
+    assert.ok(started.room, JSON.stringify(started.messages));
+    for (const p of started.room.players.values()) assert.equal(p.cards.length, 1);
+    assert.equal(getPayoutAmount(started.room, host), 0);
+  });
+});

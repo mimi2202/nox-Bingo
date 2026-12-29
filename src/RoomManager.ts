@@ -114,6 +114,17 @@ export function markPracticeRoom(room: Room): void {
   room.players.forEach((_p, pid) => clearReadyTimer(pid));
 }
 
+// A free multiplayer room: anyone can join with the code, nobody pays,
+// and nothing can be won. It keeps the normal ball cap, since there is no
+// prize whose odds the practice cap protects.
+export function markFreeMultiplayerRoom(room: Room): void {
+  if (room.isSolo) return;
+  practiceRooms.add(room.code);
+  room.jackpotEnabled = false;
+  room.jackpotAmountOren = 0;
+  room.players.forEach((_p, pid) => clearReadyTimer(pid));
+}
+
 export const roomEvents = new EventEmitter();
 
 // ── Reconnection ───────────────────────────────────────────────────

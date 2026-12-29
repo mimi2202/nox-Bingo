@@ -223,8 +223,10 @@ export type ServerMessage =
     };
 
 export type ClientMessage =
-  | { type: 'create_room'; playerName: string; walletAddress?: string; maxPlayers?: number; isSolo?: boolean; timeZone?: string }
-  | { type: 'join_room'; roomCode: string; playerName: string; walletAddress?: string; timeZone?: string }
+  // free: a free multiplayer room (no entry fee, no prizes).
+  | { type: 'create_room'; playerName: string; walletAddress?: string; maxPlayers?: number; isSolo?: boolean; timeZone?: string; free?: boolean }
+  // free: joining from the free-room form, which only joins free rooms.
+  | { type: 'join_room'; roomCode: string; playerName: string; walletAddress?: string; timeZone?: string; free?: boolean }
   // Starts a solo game with a referral free game instead of a payment.
   | { type: 'use_free_game' }
   | { type: 'set_wallet'; walletAddress: string; walletSignature?: string }

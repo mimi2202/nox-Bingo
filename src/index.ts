@@ -5,7 +5,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { v4 as uuidv4 } from 'uuid';
 import { ClientMessage, Room } from './types';
 // (Room is also used by the reconnect snapshot below.)
-import { createRoom, joinRoom, leaveRoom, startGame, drawBall, getPlayerRoom, getRoom, setWallet, markEntryFeePaid, markFreeEntry, playerBundle, bundlesForPlayer, removePlayer, roomEvents, getPayoutAmount, orenEquivalent, usdtEquivalent, isPracticeRoom, markPracticeRoom, markDisconnected, resumePlayer, getResumeToken, singleCardSoloPrize, toPayableOren } from './RoomManager';
+import { createRoom, joinRoom, leaveRoom, startGame, drawBall, getPlayerRoom, getRoom, setWallet, markEntryFeePaid, markFreeEntry, playerBundle, bundlesForPlayer, removePlayer, roomEvents, getPayoutAmount, orenEquivalent, usdtEquivalent, isPracticeRoom, markPracticeRoom, markFreeMultiplayerRoom, markDisconnected, resumePlayer, getResumeToken, singleCardSoloPrize, toPayableOren } from './RoomManager';
 import { recordSolQuote, minLamportsForPayment } from './solQuotes';
 import { TREASURY_PUBLIC_KEY, payWinner, payJackpot, verifyEntryFeePayment, verifySolEntryFeePayment } from './solana';
 import { getSolUsdPrice } from './pyth';
@@ -715,14 +715,20 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
             null,
             typeof message.maxPlayers === 'number' ? message.maxPlayers : undefined,
             message.isSolo === true,
-            // Free practice games have no price.
-            message.isSolo === true && !userIds.has(playerId) ? 1 : priceMultiplier(message.timeZone)
+            // Free games have no price.
+            (message.isSolo === true && !userIds.has(playerId)) || (message.isSolo !== true && message.free === true)
+              ? 1
+              : priceMultiplier(message.timeZone)
           );
-          // A solo game started by someone who is not signed in is a free
-          // practice game: nothing is paid in and nothing can be won.
-          if (room.isSolo && !userIds.has(playerId)) {
-            markPracticeRoom(room);
-            console.log('Practice (guest) room created: ' + room.code);
+          // Free games: nothing is paid in and nothing can be won. A solo
+          // game started by someone not signed in is always free; a
+          // multiplayer room is free when its creator asks for one, and
+          // anyone (guest or signed in) can join it with the code.
+          const freeMultiplayer = !room.isSolo && message.free === true;
+          if ((room.isSolo && !userIds.has(playerId)) || freeMultiplayer) {
+            if (freeMultiplayer) markFreeMultiplayerRoom(room);
+            else markPracticeRoom(room);
+            console.log((freeMultiplayer ? 'Free multiplayer room created: ' : 'Practice (guest) room created: ') + room.code);
             messages.forEach(msg => {
               if (msg.type === 'room_created') {
                 Object.assign(msg, { practice: true, jackpotEnabled: false, jackpotAmountOren: 0 });
@@ -756,6 +762,13 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
             send(ws, { type: 'error', message: 'Your payment is being verified — one moment.' });
             return;
           }
+          // Guests join from the free-room form, and may only join free
+          // rooms: a paid room needs an account and a wallet.
+          const target = getRoom(message.roomCode.toUpperCase());
+          if (message.free === true && target && !isPracticeRoom(target.code)) {
+            send(ws, { type: 'error', message: 'That is a paid room. Sign in to join it.' });
+            return;
+          }
           leaveCurrentRoom();
           playerNames.set(playerId, name);
           const { room, messages } = joinRoom(
@@ -763,7 +776,7 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
             playerId,
             name,
             null,
-            priceMultiplier(message.timeZone)
+            target && isPracticeRoom(target.code) ? 1 : priceMultiplier(message.timeZone)
           );
           if (room) {
             messages.forEach(msg => {
@@ -771,6 +784,7 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
               // joiner may receive it — everyone else would adopt it as theirs.
               if (msg.type === 'room_created') {
                 Object.assign(msg, { isSolo: room.isSolo, soloMultipliers: room.soloMultipliers, rakePercent: room.rakePercent });
+                if (isPracticeRoom(room.code)) Object.assign(msg, { practice: true, jackpotEnabled: false, jackpotAmountOren: 0, regionalPricing: null });
               }
               if (msg.type === 'cards_dealt' || msg.type === 'room_created') {
                 send(ws, msg);
@@ -973,7 +987,7 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
                   // A practice room holds one player, the guest who started
                   // it. They may have reconnected on a new socket or be away
                   // right now, so look up their connection when delivering.
-                  if (guestPrizes && heldGuestPrizes && isPracticeRoom(startedRoom.code)) {
+                  if (guestPrizes && heldGuestPrizes && isPracticeRoom(startedRoom.code) && startedRoom.isSolo) {
                     const roomCode = startedRoom.code;
                     const winnerId = msg.winnerId;
                     void awardGuestPrize(guestPrizes, {
@@ -1008,10 +1022,13 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
                 // transfer actually succeeds.)
                 if (msg.type === 'game_over') {
                   const winnerIds = msg.winnerIds ?? (msg.winnerId ? [msg.winnerId] : []);
-                  startedRoom.players.forEach((_p, pid) => {
-                    const uid = userIds.get(pid);
-                    if (uid) void recordGameResult(uid, 1, winnerIds.includes(pid) ? 1 : 0, 0);
-                  });
+                  // Free games don't count on the leaderboard.
+                  if (!isPracticeRoom(startedRoom.code)) {
+                    startedRoom.players.forEach((_p, pid) => {
+                      const uid = userIds.get(pid);
+                      if (uid) void recordGameResult(uid, 1, winnerIds.includes(pid) ? 1 : 0, 0);
+                    });
+                  }
                   recordShareResults(startedRoom, winnerIds, noxBonusHits, jackpotOren);
                   // Count every finished game, free guest games included.
                   void recordGame(gameLogRow(startedRoom, isPracticeRoom(startedRoom.code), pid => userIds.has(pid), winnerIds));
