@@ -123,6 +123,8 @@ export interface GameConfig {
   referralRewardNox: number;
   // Free 1-card solo games with normal paid odds and real prizes.
   referralRewardFreeGames: number;
+  // Free multiplayer rooms (guests and signed-in players, no prizes).
+  freeMultiplayerEnabled: boolean;
 }
 
 export interface Room {

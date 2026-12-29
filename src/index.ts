@@ -65,6 +65,11 @@ app.use('/admin/notifications', requireAdminAuth, createNotificationAdminRouter(
 // Cached for a few seconds so a flood of requests can't be turned into
 // a flood of upstream Pyth calls.
 let priceCache: { price: number; at: number } | null = null;
+// Public switches the lobby needs before a room exists.
+app.get('/features', (_req, res) => {
+  res.json({ freeMultiplayer: getConfig().freeMultiplayerEnabled });
+});
+
 app.get('/sol-price', async (_req, res) => {
   if (priceCache && Date.now() - priceCache.at < 10_000) {
     res.json({ price: priceCache.price });
@@ -706,6 +711,10 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
             send(ws, { type: 'error', message: 'Too many free games from this connection. Please try again later.' });
             return;
           }
+          if (message.isSolo !== true && message.free === true && !getConfig().freeMultiplayerEnabled) {
+            send(ws, { type: 'error', message: 'Free rooms are turned off right now.' });
+            return;
+          }
           leaveCurrentRoom();
           playerNames.set(playerId, name);
           const { room, messages } = createRoom(
@@ -765,6 +774,10 @@ wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
           // Guests join from the free-room form, and may only join free
           // rooms: a paid room needs an account and a wallet.
           const target = getRoom(message.roomCode.toUpperCase());
+          if (target && isPracticeRoom(target.code) && !target.isSolo && !getConfig().freeMultiplayerEnabled) {
+            send(ws, { type: 'error', message: 'Free rooms are turned off right now.' });
+            return;
+          }
           if (message.free === true && target && !isPracticeRoom(target.code)) {
             send(ws, { type: 'error', message: 'That is a paid room. Sign in to join it.' });
             return;

@@ -32,6 +32,7 @@ const DEFAULT_CONFIG: GameConfig = {
   referralMaxRewarded: 5,
   referralRewardNox: 250,
   referralRewardFreeGames: 1,
+  freeMultiplayerEnabled: true,
 };
 
 function loadSupabase() {
@@ -255,7 +256,7 @@ export function buildNextConfig(partial: Partial<GameConfig>): GameConfig {
     next.jackpotOddsOneIn = validateJackpotOdds(partial.jackpotOddsOneIn);
   }
 
-  for (const key of ['nigeriaPricingEnabled', 'nigeriaVpnCheck', 'nigeriaTimeZoneCheck', 'referralEnabled'] as const) {
+  for (const key of ['nigeriaPricingEnabled', 'nigeriaVpnCheck', 'nigeriaTimeZoneCheck', 'referralEnabled', 'freeMultiplayerEnabled'] as const) {
     if (partial[key] !== undefined) next[key] = Boolean(partial[key]);
   }
 
